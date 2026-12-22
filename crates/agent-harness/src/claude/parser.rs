@@ -183,8 +183,8 @@ pub fn parse_claude_line(line: &str) -> ParsedLine {
             }
             ParsedLine::default()
         }
-        // The final result line carries authoritative token usage. (Text
-        // already streamed via deltas, so we take only the usage here.)
+        // The final result line: token usage, and whether the run failed. (Text
+        // already streamed via deltas.)
         Some("result") => {
             let usage = obj.get("usage").and_then(Value::as_object);
             let input_tokens = usage.and_then(|u| u.get("input_tokens")).and_then(Value::as_u64);
@@ -214,7 +214,8 @@ pub fn parse_claude_line(line: &str) -> ParsedLine {
             // Under `--json-schema` the CLI puts the `StructuredOutput` tool's input
             // here, whole — the prose already streamed is the model's commentary.
             let structured_output = obj.get("structured_output").filter(|v| !v.is_null()).cloned();
-            ParsedLine { usage, structured_output, ..ParsedLine::default() }
+            let error = result_error(obj);
+            ParsedLine { usage, structured_output, error, ..ParsedLine::default() }
         }
         // Aggregate assistant lines: text already streamed via deltas, so we
         // take ONLY a completed `AskUserQuestion` tool call from one — its full
@@ -250,6 +251,22 @@ pub fn parse_claude_line(line: &str) -> ParsedLine {
         // Any other line type carries nothing actionable.
         _ => ParsedLine::default(),
     }
+}
+
+/// The message of a failed `result` line. Only `is_error` marks one: a signed-out
+/// CLI reports its failure under `subtype: "success"`.
+fn result_error(line: &serde_json::Map<String, Value>) -> Option<String> {
+    if line.get("is_error").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let said = line.get("result").and_then(Value::as_str).map(str::to_owned);
+    let listed = line.get("errors").and_then(Value::as_array).map(|errors| {
+        errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")
+    });
+    said.into_iter().chain(listed).find(|message| !message.trim().is_empty()).or_else(|| {
+        let subtype = line.get("subtype").and_then(Value::as_str).unwrap_or("no reason given");
+        Some(format!("Claude ended the run with an error ({subtype})"))
+    })
 }
 
 /// Parse Claude's experimental `AskUserQuestion` tool input into neutral
@@ -447,6 +464,35 @@ mod tests {
         let session = parse_claude_line(&line).session.expect("session");
         assert_eq!(session.session_id.as_deref(), Some("sess-abc"));
         assert_eq!(session.model.as_deref(), Some("claude-x"));
+    }
+
+    #[test]
+    fn a_failed_result_is_an_error_even_under_the_success_subtype() {
+        // As a signed-out claude 2.1 prints it.
+        let line = serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": true,
+            "result": "Not logged in · Please run /login"
+        })
+        .to_string();
+        let parsed = parse_claude_line(&line);
+        assert_eq!(parsed.error.as_deref(), Some("Not logged in · Please run /login"));
+    }
+
+    #[test]
+    fn a_failed_result_without_a_message_still_says_what_failed() {
+        let listed = serde_json::json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": true,
+            "errors": ["first", "second"]
+        })
+        .to_string();
+        assert_eq!(parse_claude_line(&listed).error.as_deref(), Some("first; second"));
+
+        let bare = serde_json::json!({ "type": "result", "subtype": "error_max_turns", "is_error": true })
+            .to_string();
+        assert_eq!(
+            parse_claude_line(&bare).error.as_deref(),
+            Some("Claude ended the run with an error (error_max_turns)")
+        );
     }
 
     #[test]
