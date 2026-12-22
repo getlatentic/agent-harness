@@ -119,8 +119,9 @@ mod tests {
 
     #[test]
     fn classify_native_local_bin() {
-        let home = Path::new("/Users/dev");
-        let path = Path::new("/Users/dev/.local/bin/claude");
+        // A home that exists nowhere: `classify` follows real symlinks.
+        let home = Path::new("/nonexistent/dev");
+        let path = Path::new("/nonexistent/dev/.local/bin/claude");
         assert_eq!(classify(path, home, None), InstallKind::Native);
     }
 

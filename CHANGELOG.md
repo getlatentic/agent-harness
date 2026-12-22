@@ -7,6 +7,12 @@ Unreleased changes accumulate under **Unreleased** until the next release.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed Claude run now says why.** The `claude` adapter ignored `is_error`
+  on the final `result` line, so a signed-out CLI ended a run with no text and
+  no error. It now emits `RunEvent::Error` with Claude's message.
+
 ## [0.6.0-alpha.2] - 2026-09-05
 
 ### Moving from alpha.1
